@@ -20,6 +20,14 @@ customer → chat (Gradio) → agent (Gemini + 5 tools) → data structures → 
 | Hand off to a person | `notify_owner` | |
  
 Without a Gemini key the agent falls back to a keyword-based flow that uses the same tools, so the demo always runs.
+
+## Features
+
+- **Chat in Spanish** on the web (Gradio) or Telegram, powered by Gemini function calling.
+- **Photo requests:** send a bouquet photo and the agent finds similar flowers from the catalog and quotes them.
+- **Owner panel:** live order queue, stock and alerts (second tab of the web app).
+- **Persistence:** orders, stock and delivery slots are saved in SQLite and survive restarts.
+- **Keyword fallback:** if Gemini is down or slow, the same tools run without AI.
  
 ## Demo
 
@@ -54,12 +62,14 @@ pip install -r requirements.txt
 Optional, for the AI agent: copy `.env.example` to `.env` and set `GEMINI_API_KEY` (free key at aistudio.google.com/apikey).
  
 ```
-python -m src.channels.web_chat   # chat at http://127.0.0.1:7860
+python -m src.channels.telegram_bot --web # chat at http://127.0.0.1:7860 with the telegram bot
 python -m pytest                  # unit tests
 python -m benchmarks.bench        # benchmarks + chart
 ```
  
 In the chat, type `/pedidos` to see the owner's order queue.
+
+
  
 ## Project layout
  
@@ -75,5 +85,5 @@ docs/           chart and project status notes
 ## Limitations and next steps
  
 - Demo data and in-memory state: restarting resets stock and orders.
-- Next: SQLite persistence, an owner dashboard, WhatsApp channel, photo-based bouquet requests.
+- Next: WhatsApp channel.
  
