@@ -21,6 +21,11 @@ customer → chat (Gradio) → agent (Gemini + 5 tools) → data structures → 
  
 Without a Gemini key the agent falls back to a keyword-based flow that uses the same tools, so the demo always runs.
  
+## Demo
+
+![Chat with the agent](docs/demo-chat.png)
+![Owner's order queue (/pedidos)](docs/demo-orders.png)
+
 ## Benchmarks
  
 Own implementations vs. the naive approach (sample run; reproduce with `python -m benchmarks.bench`):
