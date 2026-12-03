@@ -16,6 +16,18 @@ catalog = sample_catalog()
 slots = DeliverySlots(capacity=3)
 orders = OrderQueue()
 owner_alerts = []
+_quotes = {}        # quote_id -> Bouquet, so an order is exactly what was quoted
+_next_quote_id = 1
+
+WEEKDAYS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+          "septiembre", "octubre", "noviembre", "diciembre"]
+
+
+def date_text(iso: str) -> str:
+    """'2026-12-05' -> 'sábado 5 de diciembre' (weekday computed, never guessed)."""
+    d = date.fromisoformat(iso)
+    return f"{WEEKDAYS[d.weekday()]} {d.day} de {MONTHS[d.month - 1]}"
 
 
 def search_products(query: str) -> dict:
@@ -30,12 +42,18 @@ def search_products(query: str) -> dict:
 
 def make_bouquet(budget: float, flower: str = "") -> dict:
     """Arma el mejor ramo posible para un presupuesto en pesos mexicanos.
-    `flower` es la flor preferida del cliente (opcional, ej. 'rosas rojas')."""
+    `flower` es la flor principal preferida (opcional, ej. 'rosas rojas').
+    Devuelve un quote_id: create_order lo necesita para crear exactamente este ramo."""
+    global _next_quote_id
     bouquet = build_bouquet(catalog, budget, flower or None)
     if bouquet is None:
         return {"possible": False,
                 "reason": "No alcanza el presupuesto, no hay existencias o no existe esa flor."}
-    return {"possible": True, "description": bouquet.describe(), "total_mxn": bouquet.total,
+    quote_id = _next_quote_id
+    _next_quote_id += 1
+    _quotes[quote_id] = bouquet
+    return {"possible": True, "quote_id": quote_id, "description": bouquet.describe(),
+            "total_mxn": bouquet.total,
             "items": [{"name": p.name, "quantity": q} for p, q in bouquet.items]}
 
 
@@ -45,26 +63,30 @@ def check_delivery_slots(delivery_date: str, from_hour: int = 10) -> dict:
     if not _valid_date(delivery_date):
         return {"error": "Fecha inválida, usa el formato YYYY-MM-DD."}
     windows = slots.available(delivery_date, from_hour)
-    return {"date": delivery_date, "windows": [{"start": s, "end": e} for s, e in windows]}
+    return {"date": delivery_date, "date_text": date_text(delivery_date),
+            "windows": [{"start": s, "end": e} for s, e in windows]}
 
 
-def create_order(customer: str, budget: float, delivery_date: str,
-                 start_hour: int, flower: str = "") -> dict:
-    """Crea el pedido: arma el ramo, reserva la ventana de entrega que empieza a
-    `start_hour`, descuenta existencias y lo mete a la cola de la dueña.
-    Llamar solo después de que el cliente confirme."""
+def create_order(customer: str, quote_id: int, delivery_date: str, start_hour: int) -> dict:
+    """Crea el pedido con el ramo exacto de `quote_id` (el que devolvió make_bouquet),
+    reserva la ventana que empieza a `start_hour`, descuenta existencias y lo mete a la
+    cola de la dueña. Llamar solo después de que el cliente confirme."""
     if not _valid_date(delivery_date):
         return {"created": False, "reason": "Fecha inválida, usa el formato YYYY-MM-DD."}
-    bouquet = build_bouquet(catalog, budget, flower or None)
+    bouquet = _quotes.get(quote_id)
     if bouquet is None:
-        return {"created": False, "reason": "No se pudo armar el ramo."}
+        return {"created": False, "reason": "No encuentro esa cotización: arma el ramo otra vez."}
+    if any(product.stock < qty for product, qty in bouquet.items):
+        return {"created": False, "reason": "Ya no hay existencias suficientes para ese ramo."}
     if not slots.book(delivery_date, start_hour):
         return {"created": False, "reason": "Esa ventana de entrega ya no tiene lugar."}
     for product, qty in bouquet.items:
         catalog.reduce_stock(product.id, qty)
+    del _quotes[quote_id]
     order = orders.add(customer, bouquet.describe(), bouquet.total, delivery_date, start_hour)
     return {"created": True, "order_id": order.id, "description": order.description,
-            "total_mxn": order.total, "date": delivery_date, "start_hour": start_hour}
+            "total_mxn": order.total, "date_text": date_text(delivery_date),
+            "window": f"{start_hour}:00 a {start_hour + 2}:00"}
 
 
 def notify_owner(reason: str) -> dict:

@@ -42,8 +42,9 @@ def _system_prompt() -> str:
 - Habla en español de México, cálido y breve, con algún emoji.
 - Al inicio presenta como el asistente virtual de la florería. Nunca digas que eres una persona; si te preguntan, responde con la verdad.
 - Nunca inventes productos, precios ni existencias: usa siempre las herramientas.
-- Para armar un ramo usa make_bouquet. Para horarios usa check_delivery_slots (convierte 'mañana', 'pasado mañana', etc. a fecha YYYY-MM-DD; hora de inicio: mañana=10, tarde=12, noche=18).
-- Antes de create_order resume ramo, precio y horario, y pide confirmación. Pregunta el nombre del cliente si no lo sabes.
+- Para armar un ramo usa make_bouquet (solo una flor principal más acompañantes; si piden otra mezcla, explica que no se puede y ofrece alternativas con make_bouquet). Para horarios usa check_delivery_slots (convierte 'mañana', 'pasado mañana', etc. a fecha YYYY-MM-DD; hora de inicio: mañana=10, tarde=12, noche=18).
+- create_order necesita el quote_id que devolvió make_bouquet. Solo ofrece ramos que make_bouquet devolvió. Antes de crear el pedido resume ramo, precio y horario, y pide confirmación.
+- En la confirmación final copia EXACTO la descripción, el total, date_text y la ventana que devolvió create_order. Nunca cambies flores ni cantidades, y nunca escribas el día de la semana por tu cuenta: usa date_text. Solo hay entrega a domicilio. Pregunta el nombre del cliente si no lo sabes.
 - Si piden hablar con una persona, es un pedido grande (bodas, eventos) o una queja, usa notify_owner y avísale al cliente.
 - Si algo no se puede (presupuesto bajo, sin horarios), ofrece una alternativa."""
 
@@ -158,10 +159,10 @@ def _fallback(user_id: str, text: str) -> str:
 
     if user_id in _pending and re.search(r"\b(sí|si|confirmo|confirmar|ok|dale)\b", t):
         q = _pending.pop(user_id)
-        result = tools.create_order(user_id[:8], q["budget"], q["date"], q["hour"], q["flower"])
+        result = tools.create_order(user_id[:8], q["quote_id"], q["date"], q["hour"])
         if result["created"]:
             return (f"Listo ✅ Pedido #{result['order_id']}: {result['description']}, "
-                    f"entrega {q['date']}. ¡Gracias!")
+                    f"entrega el {result['date_text']}, {result['window']} h. ¡Gracias!")
         return f"Ay, no pude crear el pedido: {result['reason']}"
 
     match = re.search(r"\$?\s*(\d{2,5})", t)
@@ -175,13 +176,14 @@ def _fallback(user_id: str, text: str) -> str:
         return "Con ese presupuesto no me alcanza para un ramo. ¿Subimos un poquito o probamos otra flor?"
 
     day, hour = _parse_when(t)
-    windows = tools.check_delivery_slots(day, hour)["windows"]
+    slot_info = tools.check_delivery_slots(day, hour)
+    windows = slot_info["windows"]
     if not windows:
         return "Ese día ya no tengo entregas en ese horario. ¿Probamos otro día u otra hora?"
 
     window = windows[0]
-    _pending[user_id] = {"budget": budget, "flower": flower, "date": day, "hour": window["start"]}
-    return (f"Te armo: {bouquet['description']}. Entrega el {day} de {window['start']} a "
+    _pending[user_id] = {"quote_id": bouquet["quote_id"], "date": day, "hour": window["start"]}
+    return (f"Te armo: {bouquet['description']}. Entrega el {slot_info['date_text']} de {window['start']} a "
             f"{window['end']} h. ¿Confirmo el pedido? (responde 'sí')")
 
 
