@@ -18,7 +18,7 @@ from telegram import Update
 from telegram.constants import ChatAction
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
-from src.agent.loop import GREETING, handle_message
+from src.agent.loop import GREETING, handle_message, handle_photo
 
 load_dotenv()
 
@@ -62,12 +62,27 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(clean(reply))
 
 
+async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id
+    await context.bot.send_chat_action(chat_id, ChatAction.TYPING)
+    try:
+        photo_file = await update.message.photo[-1].get_file()  # largest size
+        image = bytes(await photo_file.download_as_bytearray())
+        caption = update.message.caption or ""
+        reply = await asyncio.to_thread(handle_photo, f"tg-{chat_id}", image, "image/jpeg", caption)
+    except Exception as error:  # noqa: BLE001
+        print(f"[telegram] {error}")
+        reply = "No pude abrir la foto 😅 ¿Me cuentas qué flores quieres y tu presupuesto?"
+    await update.message.reply_text(clean(reply))
+
+
 def build_app(token: str) -> Application:
     app = Application.builder().token(token).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("id", my_id))
     app.add_handler(CommandHandler("pedidos", on_text))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+    app.add_handler(MessageHandler(filters.PHOTO, on_photo))
     return app
 
 
@@ -82,7 +97,7 @@ def main():
     try:
         build_app(token).run_polling()
     except KeyboardInterrupt:
-        print("Bot detenido")
+        print("Bot detenido.")
 
 
 if __name__ == "__main__":

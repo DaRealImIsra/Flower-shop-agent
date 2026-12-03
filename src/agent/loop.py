@@ -8,6 +8,7 @@ Without a key (or if the API fails): a simple keyword-based fallback uses the sa
 tools, so the demo always works.
 """
 
+import json
 import os
 import re
 import time
@@ -114,9 +115,98 @@ def _ask_gemini(user_id: str, text: str):
         return None
 
 
+# --- Photos --------------------------------------------------------------
+
+def _get_client():
+    global _client
+    key = os.getenv("GEMINI_API_KEY")
+    if genai is None or not key:
+        return None
+    if _client is None:
+        _client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=20000))
+    return _client
+
+
+def _parse_flowers(text: str) -> list:
+    """Catalog flower names found in the model's JSON answer (never anything else)."""
+    try:
+        data = json.loads(text.replace("```json", "").replace("```", "").strip())
+        names = data.get("flowers") if isinstance(data, dict) else None
+    except ValueError:
+        return []
+    if not isinstance(names, list):
+        return []
+    found = []
+    for raw in names:
+        name = _find_flower(str(raw))  # handles plurals ("girasoles") and typos
+        if name and name not in found:
+            found.append(name)
+    return found[:3]
+
+
+def _describe_photo_slow(image: bytes, mime: str):
+    client = _get_client()
+    if client is None:
+        return None
+    names = ", ".join(p.name for p in tools.catalog.in_stock("flor"))
+    prompt = (f"Esta es la foto de un ramo de flores. Nuestro catálogo de flores: {names}. "
+              "Dime cuáles de esas flores se parecen a las de la foto (máximo 3, la más "
+              'visible primero). Responde solo JSON: {"flowers": ["nombre", ...]}')
+    for model in MODELS:
+        if model in _bad_models:
+            continue
+        try:
+            response = client.models.generate_content(
+                model=model,
+                contents=[types.Part.from_bytes(data=image, mime_type=mime), prompt],
+                config=types.GenerateContentConfig(response_mime_type="application/json"))
+            return _parse_flowers(response.text or "")
+        except Exception as error:  # noqa: BLE001
+            message = str(error)
+            print(f"[gemini-vision:{model}] {message[:200]}")
+            if "404" in message or "NOT_FOUND" in message:
+                _bad_models.add(model)
+                continue
+            if any(c in message for c in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED",
+                                          "504", "DEADLINE_EXCEEDED")):
+                continue
+            return None
+    return None
+
+
+def _describe_photo(image: bytes, mime: str):
+    """Flower names seen in the photo, or None (no key, slow, or error)."""
+    global _gemini_paused_until
+    if time.time() < _gemini_paused_until:
+        return None
+    future = _pool.submit(_describe_photo_slow, image, mime)
+    try:
+        return future.result(timeout=GEMINI_DEADLINE)
+    except FutureTimeout:
+        _gemini_paused_until = time.time() + 60
+        return None
+    except Exception as error:  # noqa: BLE001
+        print(f"[gemini-vision] {str(error)[:200]}")
+        return None
+
+
+def handle_photo(user_id: str, image: bytes, mime: str = "image/jpeg", caption: str = "") -> str:
+    """Customer sent a bouquet photo: find similar catalog flowers, then continue as a
+    normal conversation (budget, quote, delivery) with the same agent and tools."""
+    flowers = _describe_photo(image, mime)
+    if not flowers:
+        return ("No pude ver bien la foto 😅 ¿Me cuentas qué flores y colores te gustan, "
+                "y tu presupuesto?")
+    note = (f"[El cliente envió la foto de un ramo. Flores de nuestro catálogo que se parecen: "
+            f"{' y '.join(flowers)}. Ofrece algo parecido (es una aproximación), y pregunta "
+            "el presupuesto si no lo dio.]")
+    return handle_message(user_id, f"{note} {caption}".strip())
+
+
 # --- Fallback (no AI) ----------------------------------------------------
 
 _pending = {}  # user_id -> quote waiting for "sí"
+_last_flower = {}  # user_id -> last flower mentioned (e.g. from a photo)
 _seen = set()
 
 
@@ -166,11 +256,16 @@ def _fallback(user_id: str, text: str) -> str:
         return f"Ay, no pude crear el pedido: {result['reason']}"
 
     match = re.search(r"\$?\s*(\d{2,5})", t)
+    flower = _find_flower(t)
     if not match:
+        if flower:
+            _last_flower[user_id] = flower
+            return f"¡Qué bonito! Tengo {flower}. ¿De cuánto es tu presupuesto?"
         return ("Cuéntame qué flores te gustan y tu presupuesto, por ejemplo: "
                 "'ramo de rosas rojas de $500 para mañana en la tarde'.")
 
-    budget, flower = float(match.group(1)), _find_flower(t)
+    budget = float(match.group(1))
+    flower = flower or _last_flower.get(user_id, "")
     bouquet = tools.make_bouquet(budget, flower)
     if not bouquet["possible"]:
         return "Con ese presupuesto no me alcanza para un ramo. ¿Subimos un poquito o probamos otra flor?"

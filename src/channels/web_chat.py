@@ -3,15 +3,26 @@
 Two tabs: the customer's chat, and the owner's dashboard (order queue, stock, alerts).
 """
 
+import mimetypes
+
 import gradio as gr
 
 from src.agent import tools
-from src.agent.loop import handle_message
+from src.agent.loop import handle_message, handle_photo
 
 
 def respond(message, history, request: gr.Request):
     user_id = request.session_hash if request else "web"
-    return handle_message(user_id, message)
+    if isinstance(message, str):  # plain text
+        return handle_message(user_id, message)
+    text, files = message.get("text", ""), message.get("files", [])
+    if files:  # the customer attached a photo
+        first = files[0]
+        path = first if isinstance(first, str) else first.get("path")
+        with open(path, "rb") as f:
+            image = f.read()
+        return handle_photo(user_id, image, mimetypes.guess_type(path)[0] or "image/jpeg", text)
+    return handle_message(user_id, text)
 
 
 def orders_table():
@@ -38,7 +49,8 @@ with gr.Blocks(title="Florería Rosa") as demo:
     with gr.Tab("Cliente (chat)"):
         gr.ChatInterface(
             respond,
-            description="Asistente virtual para pedidos. Prueba: «ramo de rosas rojas de $500 para mañana en la tarde».",
+            multimodal=True,
+            description="Asistente virtual para pedidos (puedes subir una foto de un ramo). Prueba: «ramo de rosas rojas de $500 para mañana en la tarde».",
         )
 
     with gr.Tab("Dueña (panel)"):
