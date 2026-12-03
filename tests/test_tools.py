@@ -43,3 +43,16 @@ def test_full_slot_is_rejected():
 
 def test_weekday_is_computed_correctly():
     assert tools.date_text("2026-12-05") == "sábado 5 de diciembre"
+
+
+def test_concurrent_orders_do_not_overbook_a_slot():
+    import threading
+    quotes = [tools.make_bouquet(200, "gerbera")["quote_id"] for _ in range(8)]
+    results = []
+    threads = [threading.Thread(target=lambda q=q: results.append(
+        tools.create_order("x", q, DAY, 10)["created"])) for q in quotes]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results.count(True) == 1  # capacity is 1 in these tests

@@ -5,6 +5,7 @@ Every tool returns a plain dict so the result can be sent back to the model.
 """
 
 import os
+import threading
 from datetime import date
 
 from src.dsa.bouquet import build_bouquet
@@ -19,6 +20,7 @@ catalog = slots = orders = _storage = None
 owner_alerts = []
 _quotes = {}        # quote_id -> Bouquet, so an order is exactly what was quoted
 _next_quote_id = 1
+_order_lock = threading.Lock()  # web, Telegram and Gemini threads share one shop
 
 WEEKDAYS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
@@ -99,26 +101,27 @@ def create_order(customer: str, quote_id: int, delivery_date: str, start_hour: i
     """Crea el pedido con el ramo exacto de `quote_id` (el que devolvió make_bouquet),
     reserva la ventana que empieza a `start_hour`, descuenta existencias y lo mete a la
     cola de la dueña. Llamar solo después de que el cliente confirme."""
-    if not _valid_date(delivery_date):
-        return {"created": False, "reason": "Fecha inválida, usa el formato YYYY-MM-DD."}
-    bouquet = _quotes.get(quote_id)
-    if bouquet is None:
-        return {"created": False, "reason": "No encuentro esa cotización: arma el ramo otra vez."}
-    if any(product.stock < qty for product, qty in bouquet.items):
-        return {"created": False, "reason": "Ya no hay existencias suficientes para ese ramo."}
-    if not slots.book(delivery_date, start_hour):
-        return {"created": False, "reason": "Esa ventana de entrega ya no tiene lugar."}
-    for product, qty in bouquet.items:
-        catalog.reduce_stock(product.id, qty)
-    del _quotes[quote_id]
-    order = orders.add(customer, bouquet.describe(), bouquet.total, delivery_date, start_hour)
-    _storage.record_order(
-        order,
-        {product.id: product.stock for product, _ in bouquet.items},
-        (delivery_date, start_hour, slots.booked[(delivery_date, start_hour)]))
-    return {"created": True, "order_id": order.id, "description": order.description,
-            "total_mxn": order.total, "date_text": date_text(delivery_date),
-            "window": f"{start_hour}:00 a {start_hour + 2}:00"}
+    with _order_lock:
+        if not _valid_date(delivery_date):
+            return {"created": False, "reason": "Fecha inválida, usa el formato YYYY-MM-DD."}
+        bouquet = _quotes.get(quote_id)
+        if bouquet is None:
+            return {"created": False, "reason": "No encuentro esa cotización: arma el ramo otra vez."}
+        if any(product.stock < qty for product, qty in bouquet.items):
+            return {"created": False, "reason": "Ya no hay existencias suficientes para ese ramo."}
+        if not slots.book(delivery_date, start_hour):
+            return {"created": False, "reason": "Esa ventana de entrega ya no tiene lugar."}
+        for product, qty in bouquet.items:
+            catalog.reduce_stock(product.id, qty)
+        del _quotes[quote_id]
+        order = orders.add(customer, bouquet.describe(), bouquet.total, delivery_date, start_hour)
+        _storage.record_order(
+            order,
+            {product.id: product.stock for product, _ in bouquet.items},
+            (delivery_date, start_hour, slots.booked[(delivery_date, start_hour)]))
+        return {"created": True, "order_id": order.id, "description": order.description,
+                "total_mxn": order.total, "date_text": date_text(delivery_date),
+                "window": f"{start_hour}:00 a {start_hour + 2}:00"}
 
 
 def notify_owner(reason: str) -> dict:
