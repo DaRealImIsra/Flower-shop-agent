@@ -27,6 +27,11 @@ class OrderQueue:
         heapq.heappush(self._heap, (date, start_hour, order.id, order))
         return order
 
+    def restore(self, order: Order) -> None:
+        """Put a saved order back in the queue (used when the app restarts)."""
+        heapq.heappush(self._heap, (order.date, order.start_hour, order.id, order))
+        self._next_id = max(self._next_id, order.id + 1)
+
     def peek(self):
         """The next order to prepare, without removing it."""
         return self._heap[0][3] if self._heap else None

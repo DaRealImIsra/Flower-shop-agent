@@ -4,17 +4,18 @@ The docstrings matter: Gemini reads them to decide when to call each tool.
 Every tool returns a plain dict so the result can be sent back to the model.
 """
 
+import os
 from datetime import date
 
 from src.dsa.bouquet import build_bouquet
 from src.dsa.catalog import sample_catalog
-from src.dsa.orders import OrderQueue
+from src.dsa.orders import Order, OrderQueue
 from src.dsa.slots import DeliverySlots
+from src.storage import Storage
 
-# Shop state for the demo (in memory; restarting the app resets it)
-catalog = sample_catalog()
-slots = DeliverySlots(capacity=3)
-orders = OrderQueue()
+# Shop state. The data structures live in memory; reset() (called at the bottom of
+# this file) fills them from the SQLite database, so nothing is lost on restart.
+catalog = slots = orders = _storage = None
 owner_alerts = []
 _quotes = {}        # quote_id -> Bouquet, so an order is exactly what was quoted
 _next_quote_id = 1
@@ -22,6 +23,33 @@ _next_quote_id = 1
 WEEKDAYS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
           "septiembre", "octubre", "noviembre", "diciembre"]
+
+
+def reset(db_path: str = None) -> None:
+    """(Re)load the whole shop from the database. Use ':memory:' for a blank shop (tests)."""
+    global catalog, slots, orders, owner_alerts, _storage, _next_quote_id
+    if _storage is not None:
+        _storage.close()
+    _storage = Storage(db_path or os.getenv("FLOWER_DB", "data/flowershop.db"))
+
+    catalog = sample_catalog()
+    saved_stock = _storage.load_stock()
+    for product in catalog.products.values():
+        if product.id in saved_stock:
+            product.stock = saved_stock[product.id]
+        else:
+            _storage.save_stock(product.id, product.stock)  # first run: seed the table
+
+    slots = DeliverySlots(capacity=3)
+    slots.booked = _storage.load_bookings()
+
+    orders = OrderQueue()
+    for row in _storage.load_orders():
+        orders.restore(Order(*row))
+
+    owner_alerts = _storage.load_alerts()
+    _quotes.clear()
+    _next_quote_id = 1
 
 
 def date_text(iso: str) -> str:
@@ -84,6 +112,10 @@ def create_order(customer: str, quote_id: int, delivery_date: str, start_hour: i
         catalog.reduce_stock(product.id, qty)
     del _quotes[quote_id]
     order = orders.add(customer, bouquet.describe(), bouquet.total, delivery_date, start_hour)
+    _storage.record_order(
+        order,
+        {product.id: product.stock for product, _ in bouquet.items},
+        (delivery_date, start_hour, slots.booked[(delivery_date, start_hour)]))
     return {"created": True, "order_id": order.id, "description": order.description,
             "total_mxn": order.total, "date_text": date_text(delivery_date),
             "window": f"{start_hour}:00 a {start_hour + 2}:00"}
@@ -93,6 +125,7 @@ def notify_owner(reason: str) -> dict:
     """Avisa a la dueña para que atienda ella al cliente (pidió una persona,
     pedido grande, queja, etc.)."""
     owner_alerts.append(reason)
+    _storage.add_alert(reason)
     return {"notified": True}
 
 
@@ -102,3 +135,6 @@ def _valid_date(text: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+reset()

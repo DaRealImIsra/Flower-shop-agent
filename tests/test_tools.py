@@ -1,19 +1,14 @@
 import pytest
 
 from src.agent import tools
-from src.dsa.catalog import sample_catalog
-from src.dsa.orders import OrderQueue
-from src.dsa.slots import DeliverySlots
 
 DAY = "2026-12-05"
 
 
 @pytest.fixture(autouse=True)
 def fresh_shop():
-    tools.catalog = sample_catalog()
-    tools.slots = DeliverySlots(capacity=1)
-    tools.orders = OrderQueue()
-    tools._quotes.clear()
+    tools.reset(":memory:")
+    tools.slots.capacity = 1
 
 
 def test_order_matches_the_quote():
